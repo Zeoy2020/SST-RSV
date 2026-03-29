@@ -423,7 +423,16 @@ class LoadPointsFromFile(object):
         """
         pts_filename = results['pts_filename']
         points = self._load_points(pts_filename)
-        points = points.reshape(-1, self.load_dim)
+        try:
+            points = points.reshape(-1, self.load_dim)
+        except ValueError:
+            fallback_dims = [dim for dim in (6, 5) if dim != self.load_dim]
+            for fallback_dim in fallback_dims:
+                if points.size % fallback_dim == 0:
+                    points = points.reshape(-1, fallback_dim)
+                    break
+            else:
+                raise
         points = points[:, self.use_dim]
         attribute_dims = None
 

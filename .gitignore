@@ -43,6 +43,7 @@ local_run*.sh
 # Installer logs
 pip-log.txt
 pip-delete-this-directory.txt
+install_logs/
 
 # Unit test / coverage reports
 htmlcov/

@@ -79,7 +79,11 @@ class Custom3DDataset(Dataset):
         Returns:
             list[dict]: List of annotations.
         """
-        return mmcv.load(ann_file)
+        data = mmcv.load(ann_file)
+        if isinstance(data, dict) and 'data_list' in data:
+            self.metainfo = data.get('metainfo', {})
+            return data['data_list']
+        return data
 
     def get_data_info(self, index):
         """Get data info according to the given index.

@@ -9,7 +9,7 @@ from mmdet3d.core import (circle_nms, draw_heatmap_gaussian, gaussian_radius,
                           xywhr2xyxyr)
 from mmdet3d.models import builder
 from mmdet3d.models.builder import HEADS, build_loss
-from mmdet3d.models.utils import clip_sigmoid
+from mmdet3d.models.utils import RadialScaleTorch, RSVBoxAdapter, clip_sigmoid
 from mmdet3d.ops.iou3d.iou3d_utils import nms_gpu
 from mmdet.core import build_bbox_coder, multi_apply
 
@@ -275,6 +275,7 @@ class CenterHead(BaseModule):
                  tasks=None,
                  train_cfg=None,
                  test_cfg=None,
+                 rsv_cfg=None,
                  bbox_coder=None,
                  common_heads=dict(),
                  loss_cls=dict(type='GaussianFocalLoss', reduction='mean'),
@@ -306,6 +307,10 @@ class CenterHead(BaseModule):
         self.bbox_coder = build_bbox_coder(bbox_coder)
         self.num_anchor_per_locs = [n for n in num_classes]
         self.fp16_enabled = False
+        self.rsv_scaler = RadialScaleTorch.from_cfg(rsv_cfg)
+        self.rsv_box_adapter = None
+        if self.rsv_scaler is not None:
+            self.rsv_box_adapter = RSVBoxAdapter(self.rsv_scaler)
 
         # a shared convolution
         self.shared_conv = ConvModule(
@@ -325,6 +330,10 @@ class CenterHead(BaseModule):
             separate_head.update(
                 in_channels=share_conv_channel, heads=heads, num_cls=num_cls)
             self.task_heads.append(builder.build_head(separate_head))
+
+    def set_rsv_scaler(self, scaler):
+        self.rsv_scaler = scaler
+        self.rsv_box_adapter = None if scaler is None else RSVBoxAdapter(scaler)
 
     def forward_single(self, x):
         """Forward function for CenterPoint.
@@ -440,6 +449,8 @@ class CenterHead(BaseModule):
         gt_bboxes_3d = torch.cat(
             (gt_bboxes_3d.gravity_center, gt_bboxes_3d.tensor[:, 3:]),
             dim=1).to(device)
+        if self.rsv_box_adapter is not None:
+            gt_bboxes_3d = self.rsv_box_adapter.warp_boxes(gt_bboxes_3d)
         max_objs = self.train_cfg['max_objs'] * self.train_cfg['dense_reg']
         grid_size = torch.tensor(self.train_cfg['grid_size'])
         pc_range = torch.tensor(self.train_cfg['point_cloud_range'])
@@ -681,6 +692,12 @@ class CenterHead(BaseModule):
                                              batch_cls_preds, batch_reg_preds,
                                              batch_cls_labels, img_metas))
 
+        if self.rsv_box_adapter is not None:
+            for ret_task in rets:
+                for pred in ret_task:
+                    pred['bboxes'] = self.rsv_box_adapter.inv_warp_boxes(
+                        pred['bboxes'])
+
         # Merge branches results
         num_samples = len(rets[0])
 
@@ -819,4 +836,3 @@ class CenterHead(BaseModule):
 
             predictions_dicts.append(predictions_dict)
         return predictions_dicts
-

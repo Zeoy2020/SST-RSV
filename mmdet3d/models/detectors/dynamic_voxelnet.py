@@ -3,6 +3,7 @@ from mmcv.runner import force_fp32
 from torch.nn import functional as F
 
 from mmdet.models import DETECTORS
+from mmdet3d.models.utils import RadialScaleTorch
 from .voxelnet import VoxelNet
 from mmdet3d.core import bbox3d2result, merge_aug_bboxes_3d
 
@@ -21,6 +22,7 @@ class DynamicVoxelNet(VoxelNet):
                  bbox_head=None,
                  train_cfg=None,
                  test_cfg=None,
+                 rsv_cfg=None,
                  pretrained=None,
                  init_cfg=None):
         super(DynamicVoxelNet, self).__init__(
@@ -34,9 +36,26 @@ class DynamicVoxelNet(VoxelNet):
             test_cfg=test_cfg,
             pretrained=pretrained,
             init_cfg=init_cfg)
+        self.rsv_scaler = RadialScaleTorch.from_cfg(rsv_cfg)
+        if self.rsv_scaler is not None and hasattr(self.bbox_head,
+                                                   'set_rsv_scaler'):
+            self.bbox_head.set_rsv_scaler(self.rsv_scaler)
+
+    def _warp_points(self, points):
+        if self.rsv_scaler is None:
+            return points
+
+        warped_points = []
+        for pts in points:
+            xyz = self.rsv_scaler.warp_points(pts[:, :3])
+            if pts.size(1) > 3:
+                xyz = torch.cat([xyz, pts[:, 3:]], dim=-1)
+            warped_points.append(xyz)
+        return warped_points
 
     def extract_feat(self, points, img_metas):
         """Extract features from points."""
+        points = self._warp_points(points)
         voxels, coors = self.voxelize(points)
         voxel_features, feature_coors = self.voxel_encoder(voxels, coors)
         batch_size = coors[-1, 0].item() + 1
@@ -84,6 +103,7 @@ class DynamicCenterPoint(DynamicVoxelNet):
                  bbox_head=None,
                  train_cfg=None,
                  test_cfg=None,
+                 rsv_cfg=None,
                  pretrained=None,
                  init_cfg=None):
         super(DynamicCenterPoint, self).__init__(
@@ -95,6 +115,7 @@ class DynamicCenterPoint(DynamicVoxelNet):
             bbox_head=bbox_head,
             train_cfg=train_cfg,
             test_cfg=test_cfg,
+            rsv_cfg=rsv_cfg,
             pretrained=pretrained,
             init_cfg=init_cfg)
 

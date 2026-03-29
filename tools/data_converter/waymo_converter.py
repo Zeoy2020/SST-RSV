@@ -39,7 +39,8 @@ class Waymo2KITTI(object):
                  save_dir,
                  prefix,
                  workers=64,
-                 test_mode=False):
+                 test_mode=False,
+                 save_images=True):
         self.filter_empty_3dboxes = True
         self.filter_no_label_zone_points = True
 
@@ -75,6 +76,7 @@ class Waymo2KITTI(object):
         self.prefix = prefix
         self.workers = int(workers)
         self.test_mode = test_mode
+        self.save_images = save_images
 
         self.tfrecord_pathnames = sorted(
             glob(join(self.load_dir, '*.tfrecord')))
@@ -103,23 +105,29 @@ class Waymo2KITTI(object):
         """
         pathname = self.tfrecord_pathnames[file_idx]
         dataset = tf.data.TFRecordDataset(pathname, compression_type='')
+        try:
+            for frame_idx, data in enumerate(dataset):
 
-        for frame_idx, data in enumerate(dataset):
+                frame = dataset_pb2.Frame()
+                frame.ParseFromString(bytearray(data.numpy()))
+                if (self.selected_waymo_locations is not None
+                        and frame.context.stats.location
+                        not in self.selected_waymo_locations):
+                    continue
 
-            frame = dataset_pb2.Frame()
-            frame.ParseFromString(bytearray(data.numpy()))
-            if (self.selected_waymo_locations is not None
-                    and frame.context.stats.location
-                    not in self.selected_waymo_locations):
-                continue
+                if self.save_images:
+                    self.save_image(frame, file_idx, frame_idx)
+                self.save_calib(frame, file_idx, frame_idx)
+                self.save_lidar(frame, file_idx, frame_idx)
+                self.save_pose(frame, file_idx, frame_idx)
 
-            self.save_image(frame, file_idx, frame_idx)
-            self.save_calib(frame, file_idx, frame_idx)
-            self.save_lidar(frame, file_idx, frame_idx)
-            self.save_pose(frame, file_idx, frame_idx)
-
-            if not self.test_mode:
-                self.save_label(frame, file_idx, frame_idx)
+                if not self.test_mode:
+                    self.save_label(frame, file_idx, frame_idx)
+        except tf.errors.DataLossError as exc:
+            log_path = join(self.save_dir, '..', 'corrupted_tfrecords.log')
+            with open(log_path, 'a') as f:
+                f.write(f'{pathname}\t{exc}\n')
+            print(f'[WARN] Skip corrupted tfrecord: {pathname} ({exc})')
 
     def __len__(self):
         """Length of the filename list."""
@@ -372,13 +380,15 @@ class Waymo2KITTI(object):
                 self.label_all_save_dir, self.calib_save_dir,
                 self.point_cloud_save_dir, self.pose_save_dir
             ]
-            dir_list2 = [self.label_save_dir, self.image_save_dir]
+            dir_list2 = [self.label_save_dir]
         else:
             dir_list1 = [
                 self.calib_save_dir, self.point_cloud_save_dir,
                 self.pose_save_dir
             ]
-            dir_list2 = [self.image_save_dir]
+            dir_list2 = []
+        if self.save_images:
+            dir_list2.append(self.image_save_dir)
         for d in dir_list1:
             mmcv.mkdir_or_exist(d)
         for d in dir_list2:

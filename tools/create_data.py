@@ -1,5 +1,6 @@
 import argparse
 from os import path as osp
+from pathlib import Path
 
 from data_converter import indoor_converter as indoor
 from data_converter import kitti_converter as kitti
@@ -160,6 +161,49 @@ def sunrgbd_data_prep(root_path, info_prefix, out_dir, workers):
         root_path, info_prefix, out_dir, workers=workers)
 
 
+def _dump_imageset_file(path, image_ids):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, 'w') as f:
+        for image_id in image_ids:
+            f.write(f'{image_id}\n')
+
+
+def _create_waymo_imagesets(kitti_root):
+    """Create the split index files expected by the Waymo info generator."""
+    kitti_root = Path(kitti_root)
+    train_velodyne = kitti_root / 'training' / 'velodyne'
+    test_velodyne = kitti_root / 'testing' / 'velodyne'
+    imageset_dir = kitti_root / 'ImageSets'
+
+    train_ids = []
+    val_ids = []
+    test_ids = []
+
+    if train_velodyne.exists():
+        for path in sorted(train_velodyne.glob('*.bin')):
+            image_id = path.stem
+            if image_id.startswith('0'):
+                train_ids.append(image_id)
+            elif image_id.startswith('1'):
+                val_ids.append(image_id)
+
+    if test_velodyne.exists():
+        test_ids = sorted(path.stem for path in test_velodyne.glob('*.bin'))
+
+    trainval_ids = train_ids + val_ids
+
+    _dump_imageset_file(imageset_dir / 'train.txt', train_ids)
+    _dump_imageset_file(imageset_dir / 'val.txt', val_ids)
+    _dump_imageset_file(imageset_dir / 'test.txt', test_ids)
+    _dump_imageset_file(imageset_dir / 'trainval.txt', trainval_ids)
+
+    # Some local datasets include these aliases; keep them in sync.
+    _dump_imageset_file(imageset_dir / 'train_all.txt', train_ids)
+    _dump_imageset_file(imageset_dir / 'val_all.txt', val_ids)
+    _dump_imageset_file(imageset_dir / 'test_all.txt', test_ids)
+    _dump_imageset_file(imageset_dir / 'trainval_all.txt', trainval_ids)
+
+
 def waymo_data_prep(root_path,
                     info_prefix,
                     version,
@@ -194,6 +238,7 @@ def waymo_data_prep(root_path,
         converter.convert()
     # Generate waymo infos
     out_dir = osp.join(out_dir, 'kitti_format')
+    _create_waymo_imagesets(out_dir)
     kitti.create_waymo_info_file(out_dir, info_prefix, max_sweeps=max_sweeps)
     create_groundtruth_database(
         'WaymoDataset',

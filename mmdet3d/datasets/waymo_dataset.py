@@ -100,12 +100,15 @@ class WaymoDataset(KittiDataset):
         if hasattr(self, 'flag'):
             self.flag = self.flag[::load_interval]
 
-        self.k2w_cls_map = {
-            'Car': label_pb2.Label.TYPE_VEHICLE,
-            'Pedestrian': label_pb2.Label.TYPE_PEDESTRIAN,
-            'Sign': label_pb2.Label.TYPE_SIGN,
-            'Cyclist': label_pb2.Label.TYPE_CYCLIST,
-        }
+        if label_pb2 is not None:
+            self.k2w_cls_map = {
+                'Car': label_pb2.Label.TYPE_VEHICLE,
+                'Pedestrian': label_pb2.Label.TYPE_PEDESTRIAN,
+                'Sign': label_pb2.Label.TYPE_SIGN,
+                'Cyclist': label_pb2.Label.TYPE_CYCLIST,
+            }
+        else:
+            self.k2w_cls_map = {}
 
     def _get_pts_filename(self, idx):
         pts_filename = osp.join(self.root_split, self.pts_prefix,
@@ -151,27 +154,62 @@ class WaymoDataset(KittiDataset):
                 - ann_info (dict): annotation info
         """
         info = self.data_infos[index]
-        sample_idx = info['image']['image_idx']
-        img_filename = os.path.join(self.data_root,
-                                    info['image']['image_path'])
 
-        # TODO: consider use torch.Tensor only
-        rect = info['calib']['R0_rect'].astype(np.float32)
-        Trv2c = info['calib']['Tr_velo_to_cam'].astype(np.float32)
-        P0 = info['calib']['P0'].astype(np.float32)
-        lidar2img = P0 @ rect @ Trv2c
+        if 'image' in info and 'calib' in info:
+            sample_idx = info['image']['image_idx']
+            img_filename = os.path.join(self.data_root,
+                                        info['image']['image_path'])
 
-        pts_filename = self._get_pts_filename(sample_idx)
-        input_dict = dict(
-            sample_idx=sample_idx,
-            pts_filename=pts_filename,
-            img_prefix=None,
-            img_info=dict(filename=img_filename),
-            lidar2img=lidar2img,
-            pose=info['pose'],
-            instance_id=info['annos'].get('instance_id', None),
-            # speed=info['annos']['spped'],
-            # accel=info['annos']['accel']
+            # TODO: consider use torch.Tensor only
+            rect = info['calib']['R0_rect'].astype(np.float32)
+            Trv2c = info['calib']['Tr_velo_to_cam'].astype(np.float32)
+            P0 = info['calib']['P0'].astype(np.float32)
+            lidar2img = P0 @ rect @ Trv2c
+
+            pts_filename = self._get_pts_filename(sample_idx)
+            input_dict = dict(
+                sample_idx=sample_idx,
+                pts_filename=pts_filename,
+                img_prefix=None,
+                img_info=dict(filename=img_filename),
+                lidar2img=lidar2img,
+                pose=info['pose'],
+                instance_id=info['annos'].get('instance_id', None),
+            )
+        else:
+            sample_idx = info['sample_idx']
+            pts_filename = self._get_pts_filename(sample_idx)
+
+            images = info.get('images', {})
+            front_img = images.get('CAM_FRONT')
+            if front_img is None and images:
+                front_img = next(iter(images.values()))
+
+            img_filename = None
+            lidar2img = None
+            if front_img is not None:
+                img_path = front_img.get('img_path', f'{sample_idx:07d}.jpg')
+                img_filename = os.path.join(self.root_split, 'image_0',
+                                            osp.basename(img_path))
+                if 'lidar2img' in front_img:
+                    lidar2img = np.asarray(front_img['lidar2img'],
+                                           dtype=np.float32)
+
+            instance_ids = None
+            if 'instances' in info:
+                instance_ids = np.array(
+                    [inst.get('group_id', -1) for inst in info['instances']],
+                    dtype=np.int64)
+
+            input_dict = dict(
+                sample_idx=sample_idx,
+                pts_filename=pts_filename,
+                img_prefix=None,
+                img_info=dict(filename=img_filename),
+                lidar2img=lidar2img,
+                pose=np.asarray(
+                    info.get('ego2global', np.eye(4)), dtype=np.float32),
+                instance_id=instance_ids,
             )
 
         if not self.test_mode:
@@ -179,6 +217,47 @@ class WaymoDataset(KittiDataset):
             input_dict['ann_info'] = annos
 
         return input_dict
+
+    def get_ann_info(self, index):
+        info = self.data_infos[index]
+        if 'annos' in info:
+            return super().get_ann_info(index)
+
+        instances = info.get('instances', [])
+        if len(instances) == 0:
+            gt_bboxes_3d = LiDARInstance3DBoxes(
+                np.zeros((0, 7), dtype=np.float32), box_dim=7)
+            gt_labels = np.zeros((0,), dtype=np.int64)
+            gt_bboxes = np.zeros((0, 4), dtype=np.float32)
+            gt_names = np.array([], dtype=object)
+        else:
+            gt_bboxes = np.asarray(
+                [inst.get('bbox', [0, 0, 0, 0]) for inst in instances],
+                dtype=np.float32)
+            gt_bboxes_3d_np = np.asarray(
+                [inst['bbox_3d'] for inst in instances], dtype=np.float32)
+            gt_labels = np.asarray(
+                [inst.get('bbox_label_3d', -1) for inst in instances],
+                dtype=np.int64)
+            gt_names = np.array([
+                self.CLASSES[label]
+                if 0 <= label < len(self.CLASSES) else 'DontCare'
+                for label in gt_labels
+            ])
+            valid_mask = gt_labels >= 0
+            gt_bboxes = gt_bboxes[valid_mask]
+            gt_bboxes_3d_np = gt_bboxes_3d_np[valid_mask]
+            gt_names = gt_names[valid_mask]
+            gt_labels = gt_labels[valid_mask]
+            gt_bboxes_3d = LiDARInstance3DBoxes(
+                gt_bboxes_3d_np, box_dim=gt_bboxes_3d_np.shape[-1])
+
+        return dict(
+            gt_bboxes_3d=gt_bboxes_3d,
+            gt_labels_3d=copy.deepcopy(gt_labels),
+            bboxes=gt_bboxes,
+            labels=gt_labels,
+            gt_names=gt_names)
 
     def format_results(self,
                        outputs,

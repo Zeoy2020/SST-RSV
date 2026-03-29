@@ -92,7 +92,9 @@ class SSTInputLayerV2(nn.Module):
 
         if self.shuffle_voxels:
             # shuffle the voxels to make the drop process uniform.
-            shuffle_inds = torch.randperm(len(voxel_feats), device=voxel_feats.device)
+            # Avoid PyTorch 1.8 invalid-device errors in multi-GPU randperm.
+            shuffle_inds = torch.randperm(len(voxel_feats)).to(
+                voxel_feats.device)
             voxel_feats = voxel_feats[shuffle_inds]
             voxel_coors = voxel_coors[shuffle_inds]
 
